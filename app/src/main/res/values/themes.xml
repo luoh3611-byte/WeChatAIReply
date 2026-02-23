@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WeChatAI" parent="Theme.MaterialComponents.DayNight.DarkActionBar">
+        <item name="colorPrimary">#1AAD19</item>
+        <item name="colorPrimaryVariant">#129611</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#07C160</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="android:statusBarColor">#129611</item>
+    </style>
+</resources>

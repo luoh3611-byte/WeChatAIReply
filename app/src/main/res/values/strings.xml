@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">微信AI助手</string>
+    <string name="settings">设置</string>
+    <string name="accessibility_service_label">微信AI回复助手</string>
+    <string name="accessibility_service_description">监控微信聊天内容，提供AI回复建议。本应用不会上传您的个人信息，仅读取当前聊天界面内容用于生成回复建议。</string>
+    <string name="api_key_hint">请输入您的DeepSeek API Key</string>
+    <string name="save">保存</string>
+    <string name="enable_service">开启无障碍服务</string>
+    <string name="enable_overlay">开启悬浮窗权限</string>
+    <string name="status_ready">就绪 - 请打开微信聊天界面</string>
+    <string name="status_running">运行中</string>
+    <string name="copy_success">已复制到剪贴板</string>
+    <string name="generating">正在生成回复建议…</string>
+    <string name="no_chat_content">未检测到聊天内容，请先打开微信聊天界面</string>
+    <string name="api_key_empty">请先在设置中填写DeepSeek API Key</string>
+    <string name="channel_name">微信AI助手服务</string>
+    <string name="channel_desc">保持AI回复助手在后台运行</string>
+    <string name="notification_title">微信AI助手运行中</string>
+    <string name="notification_text">点击悬浮按钮获取AI回复建议</string>
+    <string name="suggestion_title">AI回复建议</string>
+    <string name="close">关闭</string>
+    <string name="refresh">重新生成</string>
+    <string name="system_prompt_hint">自定义AI角色提示词（可选）</string>
+    <string name="system_prompt_default">你是一个帮助用户回复微信消息的助手。根据聊天记录，生成3条简洁、自然的中文回复建议，每条建议单独一行，用数字编号。回复要符合对话语境，语气自然。</string>
+</resources>
