@@ -14,6 +14,7 @@ import android.graphics.PixelFormat;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -21,7 +22,6 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -32,12 +32,14 @@ import androidx.core.app.NotificationCompat;
  */
 public class FloatingWindowService extends Service {
 
+    private static final String TAG = "FloatingWindowService";
     private static final String CHANNEL_ID = "wechat_ai_channel";
     private static final int NOTIFICATION_ID = 1001;
 
     private WindowManager windowManager;
-    private View floatingButton;      // 悬浮触发按钮
-    private View suggestionPanel;     // 建议面板
+    private View floatingButton;
+    private View suggestionPanel;
+    private View loadingPanel;
 
     private WindowManager.LayoutParams buttonParams;
     private WindowManager.LayoutParams panelParams;
@@ -50,10 +52,14 @@ public class FloatingWindowService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Log.d(TAG, "FloatingWindowService onCreate");
         createNotificationChannel();
         startForeground(NOTIFICATION_ID, buildNotification());
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createFloatingButton();
+        // 标记服务运行中
+        getSharedPreferences("wechat_ai_prefs", MODE_PRIVATE)
+                .edit().putBoolean("service_running", true).apply();
     }
 
     // ─────────────────────────────────────────────
@@ -74,19 +80,70 @@ public class FloatingWindowService extends Service {
         buttonParams.x = 20;
         buttonParams.y = 300;
 
-        // 拖拽移动
-        floatingButton.setOnTouchListener(new DragTouchListener());
+        // 使用改进的触摸监听器，直接在 ACTION_UP 里处理点击
+        floatingButton.setOnTouchListener(new View.OnTouchListener() {
+            private int initialX, initialY;
+            private float initialTouchX, initialTouchY;
+            private long touchDownTime;
+            private boolean moved = false;
 
-        // 点击触发AI建议
-        floatingButton.setOnClickListener(v -> {
-            if (isPanelVisible) {
-                hideSuggestionPanel();
-            } else {
-                requestAISuggestion();
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        initialX = buttonParams.x;
+                        initialY = buttonParams.y;
+                        initialTouchX = event.getRawX();
+                        initialTouchY = event.getRawY();
+                        touchDownTime = System.currentTimeMillis();
+                        moved = false;
+                        return true;
+
+                    case MotionEvent.ACTION_MOVE:
+                        float dx = event.getRawX() - initialTouchX;
+                        float dy = event.getRawY() - initialTouchY;
+                        if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+                            moved = true;
+                        }
+                        buttonParams.x = initialX + (int) dx;
+                        buttonParams.y = initialY + (int) dy;
+                        try {
+                            windowManager.updateViewLayout(floatingButton, buttonParams);
+                        } catch (Exception e) {
+                            Log.e(TAG, "updateViewLayout error", e);
+                        }
+                        return true;
+
+                    case MotionEvent.ACTION_UP:
+                        long duration = System.currentTimeMillis() - touchDownTime;
+                        float totalDx = Math.abs(event.getRawX() - initialTouchX);
+                        float totalDy = Math.abs(event.getRawY() - initialTouchY);
+                        // 判断为点击：移动距离小且时间短
+                        if (!moved && totalDx < 15 && totalDy < 15 && duration < 500) {
+                            Log.d(TAG, "Button clicked!");
+                            handleButtonClick();
+                        }
+                        return true;
+                }
+                return false;
             }
         });
 
-        windowManager.addView(floatingButton, buttonParams);
+        try {
+            windowManager.addView(floatingButton, buttonParams);
+            Log.d(TAG, "Floating button added to window");
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to add floating button", e);
+            Toast.makeText(this, "悬浮窗创建失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void handleButtonClick() {
+        if (isPanelVisible) {
+            hideSuggestionPanel();
+        } else {
+            requestAISuggestion();
+        }
     }
 
     // ─────────────────────────────────────────────
@@ -95,7 +152,11 @@ public class FloatingWindowService extends Service {
 
     private void createSuggestionPanel(String suggestions) {
         if (suggestionPanel != null) {
-            windowManager.removeView(suggestionPanel);
+            try {
+                windowManager.removeView(suggestionPanel);
+            } catch (Exception e) {
+                Log.e(TAG, "removeView error", e);
+            }
             suggestionPanel = null;
         }
 
@@ -114,10 +175,17 @@ public class FloatingWindowService extends Service {
         // 填充建议内容
         LinearLayout suggestionsContainer = suggestionPanel.findViewById(R.id.suggestions_container);
         String[] lines = suggestions.split("\n");
+        int count = 0;
         for (String line : lines) {
             line = line.trim();
             if (line.isEmpty()) continue;
             addSuggestionItem(suggestionsContainer, line);
+            count++;
+        }
+
+        // 如果没有解析到任何条目，把整个内容作为一条
+        if (count == 0) {
+            addSuggestionItem(suggestionsContainer, suggestions.trim());
         }
 
         // 关闭按钮
@@ -131,8 +199,12 @@ public class FloatingWindowService extends Service {
             requestAISuggestion();
         });
 
-        windowManager.addView(suggestionPanel, panelParams);
-        isPanelVisible = true;
+        try {
+            windowManager.addView(suggestionPanel, panelParams);
+            isPanelVisible = true;
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to add suggestion panel", e);
+        }
     }
 
     private void addSuggestionItem(LinearLayout container, String text) {
@@ -150,13 +222,14 @@ public class FloatingWindowService extends Service {
         );
         lp.setMargins(0, 0, 0, dp8);
         tv.setLayoutParams(lp);
+        tv.setClickable(true);
 
         // 点击复制
         tv.setOnClickListener(v -> {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             ClipData clip = ClipData.newPlainText("ai_reply", text);
             clipboard.setPrimaryClip(clip);
-            Toast.makeText(this, getString(R.string.copy_success), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "✅ 已复制到剪贴板", Toast.LENGTH_SHORT).show();
             hideSuggestionPanel();
         });
 
@@ -165,7 +238,11 @@ public class FloatingWindowService extends Service {
 
     private void hideSuggestionPanel() {
         if (suggestionPanel != null && isPanelVisible) {
-            windowManager.removeView(suggestionPanel);
+            try {
+                windowManager.removeView(suggestionPanel);
+            } catch (Exception e) {
+                Log.e(TAG, "removeView error", e);
+            }
             suggestionPanel = null;
             isPanelVisible = false;
         }
@@ -176,109 +253,87 @@ public class FloatingWindowService extends Service {
     // ─────────────────────────────────────────────
 
     private void requestAISuggestion() {
+        Log.d(TAG, "requestAISuggestion called");
+
         SharedPreferences prefs = getSharedPreferences("wechat_ai_prefs", MODE_PRIVATE);
         String apiKey = prefs.getString("api_key", "");
         String systemPrompt = prefs.getString("system_prompt",
                 getString(R.string.system_prompt_default));
 
         if (apiKey.isEmpty()) {
-            Toast.makeText(this, getString(R.string.api_key_empty), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "❌ 请先在设置中填写DeepSeek API Key", Toast.LENGTH_LONG).show();
             return;
         }
 
-        String chatContent = WeChatAccessibilityService.getChatContent();
-        if (chatContent == null || chatContent.isEmpty()) {
-            Toast.makeText(this, getString(R.string.no_chat_content), Toast.LENGTH_LONG).show();
-            return;
-        }
+        // 主动触发一次无障碍服务刷新
+        WeChatAccessibilityService.refreshContent();
 
-        // 显示加载提示
-        showLoadingPanel();
+        // 稍等一下再读取内容（给无障碍服务时间刷新）
+        mainHandler.postDelayed(() -> {
+            String chatContent = WeChatAccessibilityService.getChatContent();
+            Log.d(TAG, "chatContent: " + (chatContent == null ? "null" : chatContent.substring(0, Math.min(50, chatContent.length()))));
 
-        deepSeekClient.generateReply(apiKey, systemPrompt, chatContent, new DeepSeekClient.Callback() {
-            @Override
-            public void onSuccess(String result) {
-                mainHandler.post(() -> {
-                    hideLoadingPanel();
-                    createSuggestionPanel(result);
-                });
+            if (chatContent == null || chatContent.isEmpty()) {
+                Toast.makeText(this, "⚠️ 未检测到聊天内容\n请确保：\n1. 无障碍服务已开启\n2. 当前在微信聊天界面", Toast.LENGTH_LONG).show();
+                return;
             }
 
-            @Override
-            public void onError(String error) {
-                mainHandler.post(() -> {
-                    hideLoadingPanel();
-                    Toast.makeText(FloatingWindowService.this, "生成失败：" + error, Toast.LENGTH_LONG).show();
-                });
-            }
-        });
+            Toast.makeText(this, "🤖 正在生成回复建议...", Toast.LENGTH_SHORT).show();
+            showLoadingPanel();
+
+            deepSeekClient.generateReply(apiKey, systemPrompt, chatContent, new DeepSeekClient.Callback() {
+                @Override
+                public void onSuccess(String result) {
+                    Log.d(TAG, "API success: " + result.substring(0, Math.min(50, result.length())));
+                    mainHandler.post(() -> {
+                        hideLoadingPanel();
+                        createSuggestionPanel(result);
+                    });
+                }
+
+                @Override
+                public void onError(String error) {
+                    Log.e(TAG, "API error: " + error);
+                    mainHandler.post(() -> {
+                        hideLoadingPanel();
+                        Toast.makeText(FloatingWindowService.this, "❌ 生成失败：" + error, Toast.LENGTH_LONG).show();
+                    });
+                }
+            });
+        }, 300);
     }
 
     // ─────────────────────────────────────────────
     // 加载中面板
     // ─────────────────────────────────────────────
 
-    private View loadingPanel;
-
     private void showLoadingPanel() {
         if (loadingPanel != null) return;
-        loadingPanel = LayoutInflater.from(this).inflate(R.layout.layout_loading, null);
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-        );
-        lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        lp.y = 120;
-        windowManager.addView(loadingPanel, lp);
+        try {
+            loadingPanel = LayoutInflater.from(this).inflate(R.layout.layout_loading, null);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+            );
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.y = 120;
+            windowManager.addView(loadingPanel, lp);
+        } catch (Exception e) {
+            Log.e(TAG, "showLoadingPanel error", e);
+        }
     }
 
     private void hideLoadingPanel() {
         if (loadingPanel != null) {
-            windowManager.removeView(loadingPanel);
-            loadingPanel = null;
-        }
-    }
-
-    // ─────────────────────────────────────────────
-    // 拖拽监听
-    // ─────────────────────────────────────────────
-
-    private class DragTouchListener implements View.OnTouchListener {
-        private int initialX, initialY;
-        private float initialTouchX, initialTouchY;
-        private long touchDownTime;
-
-        @Override
-        public boolean onTouch(View v, MotionEvent event) {
-            switch (event.getAction()) {
-                case MotionEvent.ACTION_DOWN:
-                    initialX = buttonParams.x;
-                    initialY = buttonParams.y;
-                    initialTouchX = event.getRawX();
-                    initialTouchY = event.getRawY();
-                    touchDownTime = System.currentTimeMillis();
-                    return true;
-
-                case MotionEvent.ACTION_MOVE:
-                    buttonParams.x = initialX + (int) (event.getRawX() - initialTouchX);
-                    buttonParams.y = initialY + (int) (event.getRawY() - initialTouchY);
-                    windowManager.updateViewLayout(floatingButton, buttonParams);
-                    return true;
-
-                case MotionEvent.ACTION_UP:
-                    // 如果移动距离很小且时间短，视为点击
-                    float dx = Math.abs(event.getRawX() - initialTouchX);
-                    float dy = Math.abs(event.getRawY() - initialTouchY);
-                    long duration = System.currentTimeMillis() - touchDownTime;
-                    if (dx < 10 && dy < 10 && duration < 300) {
-                        v.performClick();
-                    }
-                    return true;
+            try {
+                windowManager.removeView(loadingPanel);
+            } catch (Exception e) {
+                Log.e(TAG, "hideLoadingPanel error", e);
             }
-            return false;
+            loadingPanel = null;
         }
     }
 
@@ -326,8 +381,14 @@ public class FloatingWindowService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        if (floatingButton != null) windowManager.removeView(floatingButton);
-        if (suggestionPanel != null) windowManager.removeView(suggestionPanel);
-        if (loadingPanel != null) windowManager.removeView(loadingPanel);
+        getSharedPreferences("wechat_ai_prefs", MODE_PRIVATE)
+                .edit().putBoolean("service_running", false).apply();
+        try {
+            if (floatingButton != null) windowManager.removeView(floatingButton);
+            if (suggestionPanel != null) windowManager.removeView(suggestionPanel);
+            if (loadingPanel != null) windowManager.removeView(loadingPanel);
+        } catch (Exception e) {
+            Log.e(TAG, "onDestroy cleanup error", e);
+        }
     }
 }
